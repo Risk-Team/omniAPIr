@@ -1179,20 +1179,26 @@ get_faostat_data <- function(
             message(sprintf("Error: %s", error_content))
           }
 
-          message(sprintf(
-            "HTTP error %d from FAOSTAT API. Response: %s",
-            httr2::resp_status(response),
-            error_content
-          ))
-          return(data.frame())
+          stop(
+            sprintf(
+              "Unexpected HTTP status %d from FAOSTAT API. Response: %s",
+              httr2::resp_status(response),
+              error_content
+            ),
+            call. = FALSE
+          )
         }
       },
       error = function(e) {
         if (verbose) {
           message(sprintf("Exception: %s", conditionMessage(e)))
         }
-        message(sprintf("Error fetching FAOSTAT data: %s", conditionMessage(e)))
-        return(data.frame())
+        # An empty frame here would read as "no data" and trigger the year
+        # search, hiding the failure from callers.
+        stop(
+          sprintf("Failed to process FAOSTAT response: %s", conditionMessage(e)),
+          call. = FALSE
+        )
       }
     )
   }
