@@ -466,6 +466,8 @@ get_invasive_alien_species <- function(
   .normalize_country_key <- function(x) {
     x <- stringi::stri_trans_general(x, "Latin-ASCII")
     x <- stringr::str_to_lower(x)
+    # countrycode writes "Sao Tome & Principe"; GRIIS titles spell out "and".
+    x <- stringr::str_replace_all(x, "&", "and")
     stringr::str_replace_all(x, "[^a-z0-9]", "")
   }
 
