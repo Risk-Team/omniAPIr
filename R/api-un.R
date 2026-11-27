@@ -797,6 +797,11 @@ get_wb_data <- function(
   # Set database (default is 2 = WDI, but can be changed to 88 for Food & Price, etc.)
   wb$db <- as.integer(database)
 
+  # wbgapi pages at 1000 rows, so an all-country indicator costs ~7 requests
+  # (again on every retry) and trips the API rate limit (HTTP 429). 32500 is
+  # the API maximum and returns such an indicator in a single request.
+  wb$per_page <- 32500L
+
   if (verbose) {
     message(sprintf(
       "Fetching World Bank data from database %d for last %d years",
