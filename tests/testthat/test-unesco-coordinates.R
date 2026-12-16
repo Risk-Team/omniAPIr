@@ -74,10 +74,15 @@ test_that("WHC coordinate parsing preserves rows across pagination", {
     expect_true(all(result$latitude == 1 & result$longitude == 2))
 })
 
-test_that("ICH retrieval and list-valued country fields remain unchanged", {
-    record <- list(title_en = "Shared element", countries = c("SN", "GM"), inscription_year = 2020)
-    local_mocked_bindings(req_perform = function(...) unesco_test_response(list(record)), .package = "httr2")
+test_that("ICH retrieval uses token-matching query and strips literal quotes in countries", {
+    seen_url <- NULL
+    record <- list(title_en = "Shared element", countries = c('"SN"', '"GM"'), inscription_year = 2020)
+    local_mocked_bindings(req_perform = function(req) {
+        seen_url <<- req$url
+        unesco_test_response(list(record))
+    }, .package = "httr2")
     result <- get_unesco_data("SN", "ich")
+    expect_match(utils::URLdecode(seen_url), 'countries like "SN"', fixed = TRUE)
     expect_equal(result$title_en, "Shared element")
     expect_equal(result$countries, "SN; GM")
     expect_false(any(c("latitude", "longitude") %in% names(result)))

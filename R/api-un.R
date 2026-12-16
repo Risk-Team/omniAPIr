@@ -2097,7 +2097,9 @@ get_unesco_data <- function(
   if (identical(dataset, "whc")) {
     where_clause <- sprintf('iso_codes like "%s"', iso)
   } else {
-    where_clause <- sprintf('countries in ("%s")', iso)
+    # UNESCO ich001 stores literal quotes inside array entries (e.g. "\"EG\""),
+    # so exact `in ("EG")` returns 0 records while `like "EG"` matches the token.
+    where_clause <- sprintf('countries like "%s"', iso)
   }
 
   page_limit  <- 100L
@@ -2216,13 +2218,21 @@ get_unesco_data <- function(
       }
     }
   } else {
-    # Collapse list-columns to semicolon-separated strings
+    # Collapse list-columns to semicolon-separated strings, stripping stray
+    # literal quotes that UNESCO ich001 embeds around ISO2 codes in `countries`.
     list_cols <- c("countries", "concepts_primary_names", "concepts_secondary_names")
     for (col in list_cols) {
       if (!is.null(df[[col]]) && is.list(df[[col]])) {
         df[[col]] <- vapply(
           df[[col]],
-          function(x) paste(x, collapse = "; "),
+          function(x) {
+            vals <- if (identical(col, "countries")) {
+              gsub('^"|"$', "", trimws(as.character(x)))
+            } else {
+              as.character(x)
+            }
+            paste(vals, collapse = "; ")
+          },
           character(1L)
         )
       }
