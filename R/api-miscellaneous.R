@@ -602,11 +602,7 @@ osm_match_input <- function(region_sf, match_place = NULL) {
 }
 
 
-osm_extract_zone <- function(match_info, provider) {
-  if (is.null(match_info$url) || is.na(match_info$url)) {
-    return(NULL)
-  }
-
+osm_provider_zones <- function(provider) {
   provider_data <- switch(
     provider,
     geofabrik = osmextract::geofabrik_zones,
@@ -621,12 +617,120 @@ osm_extract_zone <- function(match_info, provider) {
   }
 
   sf::st_crs(provider_data) <- 4326
+  provider_data
+}
+
+
+osm_extract_zone <- function(match_info, provider) {
+  if (is.null(match_info$url) || is.na(match_info$url)) {
+    return(NULL)
+  }
+
+  provider_data <- osm_provider_zones(provider)
+  if (is.null(provider_data)) {
+    return(NULL)
+  }
+
   matched <- provider_data[provider_data$pbf == match_info$url, , drop = FALSE]
   if (nrow(matched) != 1L) {
     return(NULL)
   }
 
   matched
+}
+
+
+osm_spatial_match_extract <- function(
+  region_sf,
+  provider = "geofabrik",
+  match_level = 2,
+  min_coverage = 0.98,
+  verbose = FALSE
+) {
+  provider_data <- osm_provider_zones(provider)
+  if (is.null(provider_data) || !"name" %in% names(provider_data)) {
+    return(NULL)
+  }
+
+  candidates <- provider_data[
+    !is.na(provider_data$pbf) & !is.na(provider_data$name) & nzchar(provider_data$name),
+    ,
+    drop = FALSE
+  ]
+  if (!is.null(match_level) && "level" %in% names(candidates)) {
+    candidates <- candidates[
+      !is.na(candidates$level) & candidates$level == match_level,
+      ,
+      drop = FALSE
+    ]
+  }
+  if (nrow(candidates) == 0L) {
+    return(NULL)
+  }
+
+  area_crs <- 6933
+  region_geom <- sf::st_make_valid(
+    sf::st_union(sf::st_geometry(sf::st_transform(region_sf, area_crs)))
+  )
+  region_area <- sum(as.numeric(sf::st_area(region_geom)))
+  if (is.na(region_area) || region_area <= 0) {
+    return(NULL)
+  }
+
+  candidates_proj <- sf::st_make_valid(sf::st_transform(candidates, area_crs))
+  touching <- lengths(sf::st_intersects(candidates_proj, region_geom)) > 0
+  if (!any(touching)) {
+    return(NULL)
+  }
+
+  candidates <- candidates[touching, , drop = FALSE]
+  candidates_proj <- candidates_proj[touching, , drop = FALSE]
+  zone_geoms <- sf::st_geometry(candidates_proj)
+
+  covered <- vapply(seq_along(zone_geoms), function(i) {
+    inter <- suppressWarnings(sf::st_intersection(region_geom, zone_geoms[i]))
+    if (length(inter) == 0L || all(sf::st_is_empty(inter))) {
+      return(0)
+    }
+    sum(as.numeric(sf::st_area(inter)))
+  }, numeric(1))
+
+  coverage <- covered / region_area
+  qualifying <- which(!is.na(coverage) & coverage >= min_coverage)
+  if (length(qualifying) == 0L) {
+    return(NULL)
+  }
+
+  zone_areas <- as.numeric(sf::st_area(zone_geoms[qualifying]))
+  sizes <- if ("pbf_file_size" %in% names(candidates)) {
+    ifelse(
+      is.na(candidates$pbf_file_size[qualifying]),
+      Inf,
+      as.numeric(candidates$pbf_file_size[qualifying])
+    )
+  } else {
+    rep(Inf, length(qualifying))
+  }
+  ord <- order(sizes, zone_areas)
+
+  for (idx in qualifying[ord]) {
+    place_name <- as.character(candidates$name[[idx]])
+    expected_pbf <- as.character(candidates$pbf[[idx]])
+    matched <- tryCatch(
+      osmextract::oe_match(
+        place = place_name,
+        provider = provider,
+        level = match_level,
+        quiet = !verbose
+      ),
+      error = function(e) NULL
+    )
+    if (!is.null(matched) && identical(as.character(matched$url), expected_pbf)) {
+      return(list(match_input = place_name, match_info = matched))
+    }
+  }
+
+  NULL
 }
 
 
@@ -1048,23 +1152,40 @@ get_osm_features <- function(
     ))
   }
 
-  # ---- Match provider zones; explicit place names are safer for countries ----
-  match_inputs <- if (is.null(match_place)) {
-    list(osm_match_input(region_sf))
-  } else {
-    match_place <- unique(as.character(match_place))
-    lapply(match_place, function(place) osm_match_input(region_sf, place))
+  # ---- Match provider zones; fall back to spatial polygon matching on mismatch ----
+  spatial_match <- NULL
+  if (is.null(match_place)) {
+    spatial_match <- osm_spatial_match_extract(
+      region_sf = region_sf,
+      provider = provider,
+      match_level = match_level,
+      min_coverage = min_coverage,
+      verbose = verbose
+    )
   }
 
-  # Pre-check which extracts will be used and their combined size.
-  match_infos <- lapply(match_inputs, function(match_input) {
-    osmextract::oe_match(
-      place = match_input,
-      provider = provider,
-      level = match_level,
-      quiet = !verbose
-    )
-  })
+  if (!is.null(spatial_match)) {
+    match_inputs <- list(spatial_match$match_input)
+    match_infos <- list(spatial_match$match_info)
+  } else {
+    match_inputs <- if (is.null(match_place)) {
+      list(osm_match_input(region_sf))
+    } else {
+      match_place <- unique(as.character(match_place))
+      lapply(match_place, function(place) osm_match_input(region_sf, place))
+    }
+
+    # Pre-check which extracts will be used and their combined size.
+    match_infos <- lapply(match_inputs, function(match_input) {
+      osmextract::oe_match(
+        place = match_input,
+        provider = provider,
+        level = match_level,
+        quiet = !verbose
+      )
+    })
+  }
+
   matched_urls <- vapply(match_infos, function(x) as.character(x$url), "")
   keep_extract <- !duplicated(matched_urls)
   match_inputs <- match_inputs[keep_extract]
@@ -1074,13 +1195,60 @@ get_osm_features <- function(
     preferred_provider = provider
   )
 
-  validate_osm_extract_coverage(
-    region_sf = region_sf,
-    match_info = match_infos,
-    provider = matched_providers,
-    coverage_check = coverage_check,
-    min_coverage = min_coverage
+  coverage_error <- NULL
+  tryCatch(
+    validate_osm_extract_coverage(
+      region_sf = region_sf,
+      match_info = match_infos,
+      provider = matched_providers,
+      coverage_check = coverage_check,
+      min_coverage = min_coverage
+    ),
+    error = function(e) {
+      coverage_error <<- e
+    }
   )
+
+  if (!is.null(coverage_error)) {
+    # Recover from fuzzy string mismatches (e.g. "Gambia" -> "Zambia") by
+    # resolving the covering extract spatially from the provider catalogue.
+    fallback <- if (identical(coverage_check, "error") && !is.null(match_place)) {
+      osm_spatial_match_extract(
+        region_sf = region_sf,
+        provider = provider,
+        match_level = match_level,
+        min_coverage = min_coverage,
+        verbose = verbose
+      )
+    } else {
+      NULL
+    }
+
+    if (!is.null(fallback)) {
+      if (verbose) {
+        message(sprintf(
+          "Matched extract(s) for '%s' failed coverage check; falling back to spatially matched extract: %s",
+          paste(match_place, collapse = ", "),
+          fallback$match_input
+        ))
+      }
+      match_inputs <- list(fallback$match_input)
+      match_infos <- list(fallback$match_info)
+      matched_providers <- resolve_osm_match_providers(
+        match_info = match_infos,
+        preferred_provider = provider
+      )
+      validate_osm_extract_coverage(
+        region_sf = region_sf,
+        match_info = match_infos,
+        provider = matched_providers,
+        coverage_check = coverage_check,
+        min_coverage = min_coverage
+      )
+    } else {
+      stop(coverage_error)
+    }
+  }
 
   sizes_mb <- vapply(match_infos, function(x) {
     as.numeric(x$file_size) / 1024^2

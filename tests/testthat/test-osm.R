@@ -509,3 +509,76 @@ test_that("OSM API metadata points users to feature classes and osmextract", {
     expect_equal(info$r_packages, "osmextract")
     expect_match(info$description, "feature classes")
 })
+
+test_that("OSM spatial polygon matching resolves composite Geofabrik extracts", {
+    gmb <- sf::st_sf(
+        id = 1,
+        geometry = sf::st_as_sfc(sf::st_bbox(c(
+            xmin = -16.8143, ymin = 13.0642, xmax = -13.8020, ymax = 13.8163
+        ), crs = 4326))
+    )
+    matched <- omniAPIr:::osm_spatial_match_extract(
+        region_sf = gmb,
+        provider = "geofabrik",
+        match_level = 2,
+        min_coverage = 0.98
+    )
+
+    expect_equal(matched$match_input, "Senegal and Gambia")
+    expect_match(matched$match_info$url, "senegal-and-gambia-latest\\.osm\\.pbf$")
+
+    sau <- sf::st_sf(
+        id = 1,
+        geometry = sf::st_as_sfc(sf::st_bbox(c(
+            xmin = 42.0, ymin = 20.0, xmax = 48.0, ymax = 26.0
+        ), crs = 4326))
+    )
+    matched_sau <- omniAPIr:::osm_spatial_match_extract(
+        region_sf = sau,
+        provider = "geofabrik",
+        match_level = 2,
+        min_coverage = 0.98
+    )
+    expect_equal(matched_sau$match_input, "GCC States")
+
+    pt <- sf::st_sf(
+        id = 1,
+        geometry = sf::st_sfc(sf::st_point(c(-16.5, 13.4)), crs = 4326)
+    )
+    expect_null(omniAPIr:::osm_spatial_match_extract(pt))
+})
+
+test_that("get_osm_features recovers from fuzzy match_place mismatch via spatial fallback", {
+    gmb <- sf::st_sf(
+        id = 1,
+        geometry = sf::st_as_sfc(sf::st_bbox(c(
+            xmin = -16.8143, ymin = 13.0642, xmax = -13.8020, ymax = 13.8163
+        ), crs = 4326))
+    )
+    queried_place <- queried_provider <- NULL
+
+    local_mocked_bindings(
+        oe_get = function(place, provider, ...) {
+            queried_place <<- as.character(place)[[1]]
+            queried_provider <<- provider
+            sf::st_sf(
+                osm_id = "1",
+                amenity = "marketplace",
+                geometry = sf::st_sfc(sf::st_point(c(-16.58, 13.45)), crs = 4326)
+            )
+        },
+        .package = "osmextract"
+    )
+
+    result <- get_osm_features(
+        region_sf = gmb,
+        tag_sets = list(amenity = "marketplace"),
+        provider = "geofabrik",
+        match_place = "Gambia",
+        layers = "points"
+    )
+
+    expect_equal(queried_place, "Senegal and Gambia")
+    expect_equal(queried_provider, "geofabrik")
+    expect_equal(nrow(result$pts), 1)
+})
